@@ -8,7 +8,7 @@ set -euo pipefail
 
 readonly PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PYTHON_BIN="${PYTHON_BIN:-python3}"
-readonly PGL_WHEEL_URL="${PGL_WHEEL_URL:-http://sw.iluvatar.ai/download/framework/files/paddlematerials/pgl-2.2.6-cp312-cp312-linux_x86_64.whl}"
+readonly PGL_WHEEL_URL="${PGL_WHEEL_URL:-http://sw.iluvatar.ai/download/framework/files/paddle/ai4sci/packages/pgl-2.2.6-cp312-cp312-linux_x86_64.whl}"
 readonly PYTHON_VERSION="$("${PYTHON_BIN}" - <<'PY'
 import sys
 
