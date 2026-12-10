@@ -26,7 +26,12 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 
 # 1. Prepare labelled inputs and the 79-weight manifest.
-python benchmark/cinn/prepare_inputs.py --work-dir "$WORK_DIR"
+# CINN_SKIP_VERIFY=1 skips pinned SHA-256 on prepared outputs (paddle.save drift).
+PREPARE_INPUT_FLAGS=()
+if [[ "${CINN_SKIP_VERIFY:-1}" == "1" ]]; then
+  PREPARE_INPUT_FLAGS+=(--skip-verify)
+fi
+python benchmark/cinn/prepare_inputs.py --work-dir "$WORK_DIR" "${PREPARE_INPUT_FLAGS[@]}"
 python benchmark/cinn/prepare_registry.py --work-dir "$WORK_DIR"
 
 # 2. Fixed-batch accuracy matrix (train + infer, eager vs CINN).

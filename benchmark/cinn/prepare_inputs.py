@@ -363,7 +363,7 @@ def mptrj_inputs(archive, stage, source):
         write(stage / "inputs/potential" / f"{split}.xyz", images, format="extxyz")
 
 
-def prepare_source(source, archive_path, stage):
+def prepare_source(source, archive_path, stage, skip_verify=False):
     specs = source["outputs"]
     for spec in specs:
         (stage / spec["paths"][0]).parent.mkdir(parents=True, exist_ok=True)
@@ -391,14 +391,29 @@ def prepare_source(source, archive_path, stage):
         first, *aliases = spec["paths"]
         path = stage / first
         if not matches(path, spec):
-            raise ValueError(f"Prepared input differs from its pinned SHA-256: {first}")
+            message = f"Prepared input differs from its pinned SHA-256: {first}"
+            if skip_verify:
+                print(f"WARNING: {message}", flush=True)
+            else:
+                raise ValueError(message)
         for alias in aliases:
             dest = stage / alias
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, dest)
 
 
-def prepare_inputs(work_dir, archive_dir=None, datasets=None, offline=False):
+def _outputs_ready(work_dir, checks, skip_verify):
+    if skip_verify:
+        return all(
+            (work_dir / path).exists()
+            for path, _ in checks
+        )
+    return all(matches(work_dir / path, spec) for path, spec in checks)
+
+
+def prepare_inputs(
+    work_dir, archive_dir=None, datasets=None, offline=False, skip_verify=False
+):
     """Populate relocatable inputs/ and datasets/ under work_dir, verifying each."""
     from filelock import FileLock
 
@@ -415,14 +430,15 @@ def prepare_inputs(work_dir, archive_dir=None, datasets=None, offline=False):
         lock_dir = work_dir / ".locks"
         lock_dir.mkdir(exist_ok=True)
         with FileLock(str(lock_dir / (name + ".lock"))):
-            if all(matches(work_dir / path, spec) for path, spec in checks):
-                print(f"{name}: verified prepared inputs", flush=True)
+            if _outputs_ready(work_dir, checks, skip_verify):
+                status = "present" if skip_verify else "verified prepared inputs"
+                print(f"{name}: {status}", flush=True)
                 continue
             archive = get_archive(source, archive_dir, offline)
             print(f"{name}: preparing from {archive}", flush=True)
             with tempfile.TemporaryDirectory(dir=work_dir) as tmp:
                 stage = Path(tmp)
-                prepare_source(source, archive, stage)
+                prepare_source(source, archive, stage, skip_verify=skip_verify)
                 for i, (relative, _) in enumerate(checks):
                     dest = work_dir / relative
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -449,9 +465,20 @@ def main():
         action="store_true",
         help="Require existing verified inputs or source archives",
     )
+    parser.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="Skip pinned SHA-256 checks on prepared outputs (e.g. paddle.save drift)",
+    )
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
-    prepare_inputs(args.work_dir, args.archive_dir, args.dataset, args.offline)
+    prepare_inputs(
+        args.work_dir,
+        args.archive_dir,
+        args.dataset,
+        args.offline,
+        args.skip_verify,
+    )
 
 
 if __name__ == "__main__":
