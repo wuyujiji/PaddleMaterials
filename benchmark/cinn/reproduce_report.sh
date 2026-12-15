@@ -97,6 +97,23 @@ EPOCH_MODELS=(
   spherenet_qm9_r2
   spherenet_qm9_zpve
 )
+
+# Reuse fixed-batch weight packages so full-epoch does not re-download them.
+ACC_WEIGHTS="$WORK_DIR/packages/accuracy/weights"
+EPOCH_WEIGHTS="$WORK_DIR/packages/epoch/weights"
+mkdir -p "$EPOCH_WEIGHTS"
+for model in "${EPOCH_MODELS[@]}"; do
+  src="$ACC_WEIGHTS/$model"
+  dst="$EPOCH_WEIGHTS/$model"
+  if [[ -d "$src" ]]; then
+    echo "copy weights: $model"
+    mkdir -p "$dst"
+    cp -a "$src"/. "$dst"/
+  else
+    echo "skip weights copy (missing in accuracy cache): $model"
+  fi
+done
+
 python benchmark/cinn/prepare_epoch.py --work-dir "$WORK_DIR/epoch" \
   --models "${EPOCH_MODELS[@]}"
 python benchmark/cinn/run_accuracy_matrix.py --full-train-epoch \
