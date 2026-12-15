@@ -5,7 +5,7 @@
 # Runs the pipeline from benchmark/cinn/README.md:
 #   1. prepare labelled inputs and the registered-weight manifest
 #   2. fixed-batch accuracy matrix (train + infer, eager vs CINN)
-#   3. full-epoch training matrix
+#   3. full-epoch training matrix (49 BI150 bilateral-family weights)
 #   4. build cinn_report.xlsx
 #
 # Prerequisites (see README "在新机器复现全量批测"): Linux NVIDIA GPU, Python 3.10,
@@ -45,10 +45,63 @@ python benchmark/cinn/run_accuracy_matrix.py \
   --cache-root "$WORK_DIR/packages/accuracy" \
   --output-dir "$WORK_DIR/accuracy" || true
 
-# 3. Full-epoch training matrix (76 trainable weights).
-python benchmark/cinn/prepare_epoch.py --work-dir "$WORK_DIR/epoch"
+# 3. Full-epoch training matrix (BI150 bilateral families: 49 weights).
+EPOCH_MODELS=(
+  comformer_jarvis_alex_pbe_2d_all_e_form
+  comformer_jarvis_dft_2d_e_form
+  comformer_jarvis_dft_3d_e_form
+  comformer_mp2018_train_60k_G
+  comformer_mp2018_train_60k_K
+  comformer_mp2018_train_60k_band_gap
+  comformer_mp2018_train_60k_e_form
+  comformer_mp2024_train_130k_e_form
+  diffnmr_msdnmr_nless15
+  dimenetpp_mp2018_train_60k_G
+  dimenetpp_mp2018_train_60k_K
+  dimenetpp_mp2018_train_60k_band_gap
+  dimenetpp_mp2018_train_60k_e_form
+  dimenetpp_qm9_Cv
+  dimenetpp_qm9_G
+  dimenetpp_qm9_H
+  dimenetpp_qm9_U
+  dimenetpp_qm9_U0
+  dimenetpp_qm9_alpha
+  dimenetpp_qm9_gap
+  dimenetpp_qm9_homo
+  dimenetpp_qm9_lumo
+  dimenetpp_qm9_mu
+  dimenetpp_qm9_r2
+  dimenetpp_qm9_zpve
+  sfin_bf_detect
+  sfin_bf_enhance
+  sfin_haadf_detect
+  sfin_haadf_enhance
+  spherenet_md17_aspirin
+  spherenet_md17_benzene_old
+  spherenet_md17_ethanol
+  spherenet_md17_malonaldehyde
+  spherenet_md17_naphthalene
+  spherenet_md17_salicylic
+  spherenet_md17_toluene
+  spherenet_md17_uracil
+  spherenet_qm9_Cv
+  spherenet_qm9_G
+  spherenet_qm9_H
+  spherenet_qm9_U
+  spherenet_qm9_U0
+  spherenet_qm9_alpha
+  spherenet_qm9_gap
+  spherenet_qm9_homo
+  spherenet_qm9_lumo
+  spherenet_qm9_mu
+  spherenet_qm9_r2
+  spherenet_qm9_zpve
+)
+python benchmark/cinn/prepare_epoch.py --work-dir "$WORK_DIR/epoch" \
+  --models "${EPOCH_MODELS[@]}"
 python benchmark/cinn/run_accuracy_matrix.py --full-train-epoch \
   --manifest "$WORK_DIR/epoch/full_epoch_cases.json" \
+  --models "${EPOCH_MODELS[@]}" \
   --gpus "$GPUS" --mlip-train-capture sot --timeout 86400 \
   --cache-root "$WORK_DIR/packages/epoch" \
   --output-dir "$WORK_DIR/full_train_epoch" || true
