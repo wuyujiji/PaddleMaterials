@@ -57,7 +57,8 @@ apt-get install -y --no-install-recommends libxrender1 libxext6 libsm6 libgl1
     "setuptools==68.2.2" \
     "Cython==3.0.12" \
     "numpy==1.26.4" \
-    "ijson==3.6.0" 
+    "ijson==3.6.0" \
+    "openpyxl==3.1.5"
 
 # The internal wheel is tagged cp312, so it cannot be installed by another
 # Python version. Other supported Python versions resolve pgl==2.2.6 from
