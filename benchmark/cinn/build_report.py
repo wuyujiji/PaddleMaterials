@@ -520,7 +520,10 @@ def write_workbook(headers, rows, path: Path, has_full_epoch: bool):
         if row[3] in counts:
             counts[row[3]] += 1
 
-    title = f"A100 · {len(rows)} 个注册权重的 CINN 测试结果"
+    import paddle
+
+    device_name = paddle.device.cuda.get_device_name()
+    title = f"{device_name} · {len(rows)} 个注册权重的 CINN 测试结果"
     description = (
         ("原始训练集 1 epoch" if has_full_epoch else "固定 batch 精度对照")
         + f" · 已有结论 {sum(counts.values())}/{len(rows)}，{counts['passed']} 通过、"
