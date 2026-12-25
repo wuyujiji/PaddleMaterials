@@ -155,7 +155,7 @@ def time_stats(times, warmup):
     }
 
 
-def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False):
+def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs, window):
     """Run one model through its own compilation boundaries in a fresh process."""
     import paddle
 
@@ -195,14 +195,17 @@ def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False)
 
         times, _ = timed_loop(infer_step, total_iters, mode, "infer")
         check_boundaries(case_name, model, "eval")
-        np.savez(
-            work_dir / f"infer_{mode}.npz",
-            **{
-                f"out.{k}": v.astype("float32").numpy()
-                for k, v in last.pop("out").items()
-            },
-        )
+        outputs = {
+            f"out.{k}": v.astype("float32").numpy()
+            for k, v in last.pop("out").items()
+        }
+        np.savez(work_dir / f"infer_{mode}.npz", **outputs)
         result["infer"] = time_stats(times, warmup)
+        size = sum(v.size for v in outputs.values())
+        total = sum(float(v.sum(dtype=np.float64)) for v in outputs.values())
+        result["infer"]["final_output_mean"] = (
+            total / size if size and np.isfinite(total) else None
+        )
 
     if "train" in stages:
         model.set_state_dict(paddle.load(str(init_path)))
@@ -227,6 +230,11 @@ def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False)
         times, losses = timed_loop(train_step, total_iters, mode, "train")
         check_boundaries(case_name, model, "train")
         result["train"] = {**time_stats(times, warmup), "losses": losses}
+        lo, hi = window
+        values = losses[lo - 1 : hi]
+        valid = len(losses) >= hi and np.isfinite(values).all()
+        result["train"]["window"] = window
+        result["train"]["mean_loss"] = statistics.mean(values) if valid else None
 
     print(RESULT_PREFIX + json.dumps(result), flush=True)
 
@@ -258,6 +266,8 @@ def run_worker(case_name, mode, args, device, work_dir):
         str(args.iters),
         "--warmup",
         str(args.warmup),
+        "--window",
+        f"{args.window[0]},{args.window[1]}",
         "--work-dir",
         str(work_dir.resolve()),
     ]
@@ -358,12 +368,16 @@ def compare_case(dynamic, cinn, work_dir, args):
     report = {}
     if "infer" in dynamic:
         acc = compare_infer(work_dir)
+        acc["dynamic_final_output_mean"] = dynamic["infer"]["final_output_mean"]
+        acc["cinn_final_output_mean"] = cinn["infer"]["final_output_mean"]
         acc["pass"] = "error" not in acc and acc["max_rel_diff"] <= args.infer_rtol
         report["infer"] = acc
     if "train" in dynamic:
         report["train"] = compare_train(
             dynamic["train"]["losses"], cinn["train"]["losses"], args
         )
+        report["train"]["dynamic_mean_loss"] = dynamic["train"]["mean_loss"]
+        report["train"]["cinn_mean_loss"] = cinn["train"]["mean_loss"]
     for stage in report:
         speedup = (
             dynamic[stage]["steady_mean_seconds"] / cinn[stage]["steady_mean_seconds"]
@@ -410,7 +424,9 @@ def run_case(case_name, args, devices, out_dir):
 def fmt_stage(summary, stage):
     s = summary.get(stage)
     if not s:
-        return ["-", "-", "-"]
+        return ["-"] * 4
+    metric = "final_output_mean" if stage == "infer" else "mean_loss"
+    means = s.get(f"dynamic_{metric}"), s.get(f"cinn_{metric}")
     if "error" in s:
         acc = s["error"]
     elif stage == "infer":
@@ -418,6 +434,7 @@ def fmt_stage(summary, stage):
     else:
         acc = f"{s['window_max_diff']:.1e} ({s['outliers']})"
     return [
+        "-" if None in means else f"{means[0]:.8g}/{means[1]:.8g}",
         acc,
         f"{s['dynamic_seconds'] * 1e3:.2f}/{s['cinn_seconds'] * 1e3:.2f}",
         f"{s['speedup']:.2f}x",
@@ -428,9 +445,11 @@ def write_summary(summaries, out_dir, args):
     header = ["case", "status"]
     for stage in args.stages:
         if stage == "infer":
+            header.append("infer final output mean dyn/cinn")
             acc = "infer rel diff"
         else:
             lo, hi = args.window
+            header.append(f"train loss mean {lo}-{hi} dyn/cinn")
             acc = f"train diff {lo}-{hi} max (outliers)"
         header += [acc, f"{stage} ms dyn/cinn", f"{stage} speedup"]
     rows = []
@@ -531,6 +550,7 @@ def main():
             args.warmup,
             Path(args.work_dir),
             args.reuse_inputs,
+            args.window,
         )
         return
     if args.list:
