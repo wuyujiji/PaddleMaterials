@@ -103,11 +103,12 @@ python benchmark/cinn/run_synthetic.py --cases megnet --output-dir copied --reus
 | `--devices` | `0` | 用逗号分隔 GPU 编号 |
 | `--stages` | `infer,train` | 可单独选择 `infer` 或 `train` |
 | `--warmup` | `5` | 每阶段预热次数，至少 1 次 |
-| `--iters` | `20` | 每阶段稳态计时次数，至少 2 次 |
+| `--iters` | `600` | 每阶段稳态计时次数，至少 2 次，训练时不得小于窗口结束步 |
 | `--timeout` | `1800` | 每个子进程的超时时间，单位为秒 |
 | `--infer-rtol` | `1e-3` | 推理输出的最大相对误差阈值 |
-| `--train-first-rtol` | `1e-3` | 训练首步 loss 的相对误差阈值 |
-| `--train-final-rtol` | `1e-2` | 训练末步 loss 的相对误差阈值 |
+| `--window` | `400,500` | 训练 loss 评价窗口，从第 1 次更新开始编号，含首尾 |
+| `--train-tol` | `1e-2` | 单步 loss 误差阈值 |
+| `--max-outliers` | `10` | 窗口内允许的最大超标步数 |
 | `--python` | 当前 Python 解释器 | 启动子进程的解释器路径 |
 | `--output-dir` | `benchmark/cinn/outputs/<时间戳>` | 结果和输入目录 |
 | `--reuse-inputs` | 关闭 | 让动态图进程也读取已保存的权重和数据 |
@@ -145,10 +146,10 @@ MatterGen 和 DiffNMR 使用缩小的网络配置。完整采样流程见[全量
   `max(abs(cinn - dynamic)) / max(max(abs(dynamic)), 1e-12)`，
   取各张量的最大值，要求不超过 `--infer-rtol`。
 - 训练从初始权重开始，每步执行前向、损失计算、反向传播和 Adam 更新
-  （学习率 `1e-3`）。按 `abs(cinn - dynamic) / max(abs(dynamic), 1e-12)`
-  计算每步 loss 的相对误差。首步（预热第 1 步）和末步误差分别不能超过
-  `--train-first-rtol` 和 `--train-final-rtol`。
-  全程最大误差也会记录，仅供排查。
+  （学习率 `1e-3`）。按 PaddleScience 的规则，动态图 loss 的绝对值大于 1 时
+  使用相对误差，否则使用绝对误差。预热更新也计入步号。两端 loss 均须有限，
+  且 `--window` 内误差大于 `--train-tol` 的步数不能超过 `--max-outliers`。
+  首末步误差和窗口内的 loss 均值仅供参考。
 - 每步同步设备后记录耗时。首次耗时单独记录，稳态平均值、中位数和标准差
   均排除预热。各阶段加速比为动态图稳态平均耗时除以 CINN 稳态平均耗时。
 

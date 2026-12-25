@@ -150,7 +150,7 @@ def time_stats(times, warmup):
     }
 
 
-def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False):
+def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs, window):
     """Run one model through its own compilation boundaries in a fresh process."""
     import paddle
 
@@ -190,14 +190,17 @@ def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False)
 
         times, _ = timed_loop(infer_step, total_iters, mode, "infer")
         check_boundaries(case_name, model, "eval")
-        np.savez(
-            work_dir / f"infer_{mode}.npz",
-            **{
-                f"out.{k}": v.astype("float32").numpy()
-                for k, v in last.pop("out").items()
-            },
-        )
+        outputs = {
+            f"out.{k}": v.astype("float32").numpy()
+            for k, v in last.pop("out").items()
+        }
+        np.savez(work_dir / f"infer_{mode}.npz", **outputs)
         result["infer"] = time_stats(times, warmup)
+        size = sum(v.size for v in outputs.values())
+        total = sum(float(v.sum(dtype=np.float64)) for v in outputs.values())
+        result["infer"]["final_output_mean"] = (
+            total / size if size and np.isfinite(total) else None
+        )
 
     if "train" in stages:
         model.set_state_dict(paddle.load(str(init_path)))
@@ -222,6 +225,11 @@ def worker(case_name, mode, stages, iters, warmup, work_dir, reuse_inputs=False)
         times, losses = timed_loop(train_step, total_iters, mode, "train")
         check_boundaries(case_name, model, "train")
         result["train"] = {**time_stats(times, warmup), "losses": losses}
+        lo, hi = window
+        values = losses[lo - 1 : hi]
+        valid = len(losses) >= hi and np.isfinite(values).all()
+        result["train"]["window"] = window
+        result["train"]["mean_loss"] = statistics.mean(values) if valid else None
 
     print(RESULT_PREFIX + json.dumps(result), flush=True)
 
@@ -253,6 +261,8 @@ def run_worker(case_name, mode, args, device, work_dir):
         str(args.iters),
         "--warmup",
         str(args.warmup),
+        "--window",
+        f"{args.window[0]},{args.window[1]}",
         "--work-dir",
         str(work_dir.resolve()),
     ]
@@ -293,8 +303,9 @@ def last_error_line(log_path):
     return lines[-1].strip()[:300] if lines else "no output"
 
 
-def rel_diff(a, b):
-    return abs(a - b) / max(abs(a), 1e-12)
+def loss_diff(ref, out):
+    """PaddleScience: relative if |ref| > 1, absolute otherwise."""
+    return [abs(a - b) / max(abs(a), 1.0) for a, b in zip(ref, out)]
 
 
 def compare_infer(work_dir):
@@ -322,21 +333,30 @@ def compare_case(dynamic, cinn, work_dir, args):
     report = {}
     if "infer" in dynamic:
         acc = compare_infer(work_dir)
+        acc["dynamic_final_output_mean"] = dynamic["infer"]["final_output_mean"]
+        acc["cinn_final_output_mean"] = cinn["infer"]["final_output_mean"]
         acc["pass"] = "error" not in acc and acc["max_rel_diff"] <= args.infer_rtol
         report["infer"] = acc
     if "train" in dynamic:
         ref, out = dynamic["train"]["losses"], cinn["train"]["losses"]
-        diffs = [rel_diff(a, b) for a, b in zip(ref, out)]
-        finite = all(np.isfinite(out)) or not all(np.isfinite(ref))
+        lo, hi = args.window
+        diffs = loss_diff(ref, out)
+        window = diffs[lo - 1 : hi]
+        outliers = [
+            step for step, diff in enumerate(window, lo) if diff > args.train_tol
+        ]
+        finite = np.isfinite(ref).all() and np.isfinite(out).all()
         report["train"] = {
-            "first_loss_rel_diff": diffs[0],
-            "final_loss_rel_diff": diffs[-1],
-            "max_loss_rel_diff": max(diffs),
-            "pass": bool(
-                finite
-                and diffs[0] <= args.train_first_rtol
-                and diffs[-1] <= args.train_final_rtol
-            ),
+            "window": args.window,
+            "dynamic_mean_loss": dynamic["train"]["mean_loss"],
+            "cinn_mean_loss": cinn["train"]["mean_loss"],
+            "window_max_diff": max(window),
+            "window_mean_diff": statistics.mean(window),
+            "outliers": len(outliers),
+            "outlier_steps": outliers[:20],
+            "first_loss_diff": diffs[0],
+            "final_loss_diff": diffs[-1],
+            "pass": bool(finite and len(outliers) <= args.max_outliers),
         }
     for stage in report:
         speedup = (
@@ -384,12 +404,15 @@ def run_case(case_name, args, devices, out_dir):
 def fmt_stage(summary, stage):
     s = summary.get(stage)
     if not s:
-        return ["-", "-", "-"]
+        return ["-"] * 4
     if stage == "infer":
+        means = s["dynamic_final_output_mean"], s["cinn_final_output_mean"]
         acc = s.get("error") or f"{s['max_rel_diff']:.1e}"
     else:
-        acc = f"{s['first_loss_rel_diff']:.1e}/{s['final_loss_rel_diff']:.1e}"
+        means = s["dynamic_mean_loss"], s["cinn_mean_loss"]
+        acc = f"{s['window_max_diff']:.1e} ({s['outliers']})"
     return [
+        "-" if None in means else f"{means[0]:.8g}/{means[1]:.8g}",
         acc,
         f"{s['dynamic_seconds'] * 1e3:.2f}/{s['cinn_seconds'] * 1e3:.2f}",
         f"{s['speedup']:.2f}x",
@@ -399,7 +422,13 @@ def fmt_stage(summary, stage):
 def write_summary(summaries, out_dir, args):
     header = ["case", "status"]
     for stage in args.stages:
-        acc = "infer rel diff" if stage == "infer" else "train loss diff first/final"
+        if stage == "infer":
+            header.append("infer final output mean dyn/cinn")
+            acc = "infer rel diff"
+        else:
+            lo, hi = args.window
+            header.append(f"train loss mean {lo}-{hi} dyn/cinn")
+            acc = f"train diff {lo}-{hi} max (outliers)"
         header += [acc, f"{stage} ms dyn/cinn", f"{stage} speedup"]
     rows = []
     for s in sorted(summaries, key=lambda x: x["case"]):
@@ -432,7 +461,7 @@ def parse_args():
     parser.add_argument("--cases", default="all", help="comma separated, or 'all'")
     parser.add_argument("--list", action="store_true", help="list cases and exit")
     parser.add_argument("--stages", default="infer,train", help="infer,train")
-    parser.add_argument("--iters", type=int, default=20, help="timed iters per stage")
+    parser.add_argument("--iters", type=int, default=600, help="timed iters per stage")
     parser.add_argument(
         "--warmup",
         type=int,
@@ -442,8 +471,15 @@ def parse_args():
     parser.add_argument("--devices", default="0", help="GPU ids, one case per GPU")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per worker")
     parser.add_argument("--infer-rtol", type=float, default=1e-3)
-    parser.add_argument("--train-first-rtol", type=float, default=1e-3)
-    parser.add_argument("--train-final-rtol", type=float, default=1e-2)
+    parser.add_argument(
+        "--train-tol", type=float, default=1e-2, help="per-step loss tolerance"
+    )
+    parser.add_argument(
+        "--max-outliers", type=int, default=10, help="allowed steps above tolerance"
+    )
+    parser.add_argument(
+        "--window", default="400,500", help="loss window, 1-based and inclusive"
+    )
     parser.add_argument(
         "--output-dir", help="defaults to benchmark/cinn/outputs/<stamp>"
     )
@@ -460,6 +496,17 @@ def parse_args():
     args.stages = [s for s in args.stages.split(",") if s]
     if not set(args.stages) <= set(STAGES):
         parser.error(f"--stages must be a subset of {STAGES}")
+    try:
+        lo, hi = map(int, args.window.split(","))
+    except ValueError:
+        parser.error("--window requires two comma-separated steps, e.g. 400,500")
+    if not 1 <= lo <= hi:
+        parser.error("--window must satisfy 1 <= start <= end")
+    args.window = (lo, hi)
+    if not np.isfinite(args.train_tol) or args.train_tol < 0 or args.max_outliers < 0:
+        parser.error("--train-tol and --max-outliers must be finite and non-negative")
+    if not args.worker and "train" in args.stages and args.iters < hi:
+        parser.error(f"--iters must be at least {hi}; raise --iters or lower --window")
     return args
 
 
@@ -474,6 +521,7 @@ def main():
             args.warmup,
             Path(args.work_dir),
             args.reuse_inputs,
+            args.window,
         )
         return
     if args.list:
