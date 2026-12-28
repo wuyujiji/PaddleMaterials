@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Groups reflect the original iluvatar_1225 run, not the verdict of a new run.
-stage1_pass_cases="diffcsp,dimenetpp,megnet,spherenet_force"
+# Based on the Iluvatar all-cases run with 5 warmup and 500 timed steps.
+stage1_pass_cases="comformer,diffcsp,diffnmr,dimenetpp,dimenetpp_molecule,mattergen,megnet,spherenet"
 dynamic_error_cases="chgnet"
 cinn_error_cases="mattersim"
-acc_fail_cases="sfin"
-train_slower_cases="dimenetpp_molecule,mattergen,spherenet"
-infer_slower_cases="comformer,diffnmr"
+acc_fail_cases="sfin,spherenet_force"
+train_slower_cases=""
+infer_slower_cases=""
 both_slower_cases=""
 new_cases=""
 
@@ -37,7 +37,7 @@ Usage: bash run_cinn_test.sh [options]
 Examples:
   bash run_cinn_test.sh --cases all --device 0,1,2,3
   bash run_cinn_test.sh --cases diffcsp,megnet --retry 2
-  bash run_cinn_test.sh --cases train_slower --iters 20 --window 6,20 --max-outliers 1
+  bash run_cinn_test.sh --cases acc_fail --iters 20 --window 6,20 --max-outliers 1
 EOF
 }
 
